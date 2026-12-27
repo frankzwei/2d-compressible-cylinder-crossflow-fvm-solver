@@ -6,29 +6,29 @@ import gmsh
 import numpy as np
 
 
-# Expected element dimension and nodes for each boundary name
+# All fluid surfaces should be meshed with quadrilateral elements and all wall boundaries must contain line elements. Only
+# first order elements are permitted
 EXPECTED_REGIONS = {"wall": (1, 2), "farfield": (1, 2), "fluid": (2, 4)}
 
 @dataclass
 class Face:
-	nodes: tuple[int, int]			# Pair of nodes corresponding to the owner cell, direction dictated by counterclockwise traversal
-	owner: int						# Index of the owner cell
-	neighbor: int | None = None		# Index of the second cell touching the face
-	boundary: str | None = None		# Either `wall`, `farfield`, or `None` for an interior face
+	nodes: tuple[int, int]		 # Pair of nodes corresponding to the owner cell, direction dictated by counterclockwise traversal
+	owner: int					 # Index of the owner cell
+	neighbor: int | None = None	 # Index of the second cell touching the face
+	boundary: str | None = None  # Either `wall`, `farfield`, or `None` for an interior face
 
 @dataclass
 class Mesh:
-	fluid: NDArray[np.int64]		# (_, 4) array of four node indices defining each fluid cell
-	wall: NDArray[np.int64]			# (_, 2) array of two node indices defining each cylinder wall
-	farfield: NDArray[np.int64]		# (_, 2) array of two node indices defining each far-field edge
-	xy_coords: NDArray[np.float64]  # (_, 2) array containing XY coordinates of each node
+	fluid: NDArray[np.int64]			 # (_, 4) array of four node indices defining each fluid cell
+	wall: NDArray[np.int64]				 # (_, 2) array of two node indices defining each cylinder wall
+	farfield: NDArray[np.int64]			 # (_, 2) array of two node indices defining each far-field edge
+	node_xy_coords: NDArray[np.float64]  # (_, 2) array containing XY coordinates of each node
 
 def _undirected_edge_key(i: int, j: int) -> tuple[int, int]:
 	return min(i, j), max(i, j)
 
 def read_mesh(filename: str | Path) -> Mesh:
-	path = Path(filename).expanduser().resolve()
-	if not path.is_file():
+	if not (path := Path(filename).expanduser().resolve()).is_file():
 		raise FileNotFoundError(f"Missing Gmsh file {path}")
 
 	gmsh.initialize()
@@ -79,7 +79,7 @@ def read_mesh(filename: str | Path) -> Mesh:
 		if missing:
 			raise ValueError(f"Missing physical groups: {missing}")
 
-		return Mesh(**regions, xy_coords=xy_coords)
+		return Mesh(**regions, node_xy_coords=xy_coords)
 	finally:
 		gmsh.finalize()
 
@@ -109,16 +109,23 @@ def build_faces(mesh: Mesh) -> dict[tuple[int, int], Face]:
 			face.neighbor = cell_id
 
 	for name, edges in (("wall", mesh.wall), ("farfield", mesh.farfield)):
+		# Edges is an N x 2 array containing the directed nodes for each edge in the wall or farfield boundary
+		# Loop through each edge, retrieve its starting and terminating node, and assign the bounedary value to
+		# the associated face
 		for i, j in edges:
 			key = _undirected_edge_key(i, j)
 
+			# Check whether the face is stored. If no face is present, then an error occurred previously and the
+			# boundary does not exist as a face in the mesh
 			face = faces.get(key)
 			if face is None:
 				raise ValueError(f"Unregistered face {key} in boundary {name}")
 
+			# If another cell neighbors this face, the face cannot be a boundary face
 			if face.neighbor is not None:
 				raise ValueError(f"An interior face {key} would've been marked as {name}")
 
+			# Each face can only map to a single boundary
 			if face.boundary is not None:
 				raise ValueError(f"Duplicate boundary assignment for face {key} in boundary {name}")
 
@@ -132,4 +139,23 @@ def build_faces(mesh: Mesh) -> dict[tuple[int, int], Face]:
 
 
 if __name__ == "__main__":
-	read_mesh("inviscid.msh")
+	mesh: Mesh = read_mesh("inviscid.msh")
+	faces: dict[tuple[int, int], Face] = build_faces(mesh)
+
+	print(f"Nodes: {mesh.node_xy_coords.shape[0]}")
+	print(f"Fluid Cells: {mesh.fluid.shape[0]}")
+
+	# Interior faces do not have a boundary and must have a neighbor
+	n_interior_faces = sum(face.boundary is None for face in faces.values())
+
+	# Cylinder wall and farfield faces
+	n_wall_faces = sum(face.boundary == "wall" for face in faces.values())
+	n_farfield_faces = sum(face.boundary == "farfield" for face in faces.values())
+
+	# Unassigned boundary faces, this should be zero if the program runs to completion
+	n_unassigned = sum(face.neighbor is None and face.boundary is None for face in faces.values())
+
+	print(f"Interior faces: {n_interior_faces}")
+	print(f"Wall faces: {n_wall_faces}")
+	print(f"Farfield faces: {n_farfield_faces}")
+	print(f"Unassigned boundary faces: {n_unassigned}")

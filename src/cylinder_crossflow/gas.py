@@ -1,47 +1,67 @@
 from dataclasses import dataclass
-from numbers import Real
 from numpy.typing import NDArray
 
 import numpy as np
 
 
+def _validate_scalar_float(value: object, name: str, min_bound: float) -> None:
+	if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+		raise TypeError(f"{name.capitalize()} must be a scalar real number, got {type(value).__name__}")
+
+	if not np.isfinite(value):
+		raise ValueError(f"{name.capitalize()} must be positive and finite")
+	
+	if value <= min_bound:
+		raise ValueError(f"{name.capitalize()} must be greater than {min_bound}: {value}")
+
+def _validate_positive(value: NDArray[np.float64], name: str) -> None:
+	if np.any(mask := value <= 0):
+		raise ValueError(f"Non-positive {name} at cell(s): {np.flatnonzero(mask)}, {name}: {value[mask]}")
+
+def _validate_positive_finite(value: NDArray[np.float64], name: str) -> None:
+	if np.any(mask := ~np.isfinite(value)):
+		raise ValueError(f"Non-finite {name} at cell(s): {np.flatnonzero(mask)}")
+
+	_validate_positive(value, name)
+
+def _validate_conservative_state(u: NDArray[np.float64]) -> None:
+	if u.ndim == 0 or u.shape[-1] != 4:
+		raise ValueError(f"Invalid conserved quantity vector shape: {u.shape}")
+
+	if np.any(invalid := ~np.isfinite(u)):
+		bad_cells = np.any(invalid, axis=-1)
+		raise ValueError(f"Non-finite quantities detected at cell(s): {np.flatnonzero(bad_cells)}")
+
+	# Density is already finite, validate all densities are positive
+	_validate_positive(u[..., 0], "density")
+
+@dataclass
+class ThermodynamicProperties:
+	pressure: NDArray[np.float64]
+	temperature: NDArray[np.float64]
+	sound_speed: NDArray[np.float64]
+	internal_energy: NDArray[np.float64]
+	total_enthalpy: NDArray[np.float64]
+
 @dataclass(frozen=True)
 class IdealGas:
 	gamma: float = 1.4
+	R: float = 287.05
 
 	def __post_init__(self):
-		if isinstance(self.gamma, bool) or not isinstance(self.gamma, Real):
-			raise TypeError(f"Specific heat ratio must be a scalar real number, got {type(self.gamma).__name__}")
+		_validate_scalar_float(self.gamma, "Specific heat ratio", 1)
+		_validate_scalar_float(self.R, "Specific gas constant", 0)
+		
+	def evaluate(self, u: NDArray[np.float64]) -> ThermodynamicProperties:
+		_validate_conservative_state(u)
 
-		if not np.isfinite(self.gamma):
-			raise ValueError("Specific heat ratio must be positive and finite")
-
-		if self.gamma <= 1:
-			raise ValueError(f"Specific heat ratio must be greater than 1: {self.gamma}")
-
-	def pressure(self, u: NDArray[np.float64]) -> NDArray[np.float64]:
-		if np.ndim(u) == 0 or np.shape(u)[-1] != 4:
-			raise TypeError(f"Invalid conserved quantity vector shape: {np.shape(u)}")
-
-		# For 1D conserved variable vectors, the density term will be a scalar. Wrap it into a Numpy array to allow for masking
 		rho = np.asarray(u[..., 0], dtype=np.float64)
-		if np.any(~np.isfinite(u)):
-			mask = np.any(~np.isfinite(u), axis=-1)
-			raise ValueError(f"Non-finite quantities at cell(s): {np.flatnonzero(mask)}")
-
-		if np.any(mask := rho <= 0):
-			raise ValueError(f"Non-positive density at cell(s): {np.flatnonzero(mask)}, densities: {rho[mask]}")
-
 		p = np.asarray((self.gamma - 1) * (u[..., 3] - 0.5 * u[..., 1] ** 2 / rho - 0.5 * u[..., 2] ** 2 / rho), dtype=np.float64)
-		if np.any(~np.isfinite(p)):
-			mask = ~np.isfinite(p)
-			raise ValueError(f"Non-finite pressure(s) computed at cell(s): {np.flatnonzero(mask)}")
+		_validate_positive_finite(p, "pressure")
 
-		if np.any(mask := p <= 0):
-			raise ValueError(f"Non-positive pressure(s) computed at cell(s): {np.flatnonzero(mask)}, pressures: {p[mask]}")
+		a = np.sqrt(self.gamma * p / rho)
+		T = p / (self.R * rho)
+		e = p / ((self.gamma - 1) * rho)
+		H = (u[..., 3] + p) / rho
 
-		return p
-
-if __name__ == "__main__":
-	air = IdealGas()
-	air.pressure(np.array([[-1, 0, 0, -2.5], [0, 1, 1, 2.5], [1, 1, 1, 1]], dtype=np.float64))
+		return ThermodynamicProperties(p, T, a, e, H)

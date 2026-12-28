@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
+from itertools import islice
 from numpy.typing import NDArray
 from pathlib import Path
 
@@ -12,20 +13,49 @@ EXPECTED_REGIONS = {"wall": (1, 2), "farfield": (1, 2), "fluid": (2, 4)}
 
 @dataclass
 class Face:
-	nodes: tuple[int, int]		 # Pair of nodes corresponding to the owner cell, direction dictated by counterclockwise traversal
+	node_xy: InitVar[NDArray[np.float64]]
+
+	nodes: tuple[int, int]		 # Directed pair of nodes corresponding to the owner cell, direction dictated by counterclockwise traversal
 	owner: int					 # Index of the owner cell
 	neighbor: int | None = None	 # Index of the second cell touching the face
 	boundary: str | None = None  # Either `wall`, `farfield`, or `None` for an interior face
 
+	# Face geometry metrics
+	midpoint: NDArray[np.float64] = field(init=False)
+	length: float = field(init=False)
+	unit_normal: NDArray[np.float64] = field(init=False)
+
+	def __post_init__(self, node_xy: NDArray[np.float64]) -> None:
+		edge_vec = node_xy[self.nodes[1]] - node_xy[self.nodes[0]]
+
+		self.length = np.linalg.norm(edge_vec)
+		if self.length <= 0:
+			raise ValueError(
+				f"Computed non-positive face length for nodes: {_undirected_edge_key(self.nodes[0], self.nodes[1])} "
+				f"in parent cell {self.owner}"
+			)
+
+		self.unit_normal = np.array([edge_vec[1], -edge_vec[0]], dtype=np.float64) / self.length
+		if not np.isclose(np.linalg.norm(self.unit_normal), 1, rtol=0, atol=1e-12):
+			raise ValueError(
+				f"Outward unit normal vector does not have unit length for face with nodes: "
+				f"{_undirected_edge_key(self.nodes[0], self.nodes[1])} in parent cell {self.owner}"
+			)
+
+		self.midpoint = node_xy[self.nodes[0]] + 0.5 * edge_vec
+
 @dataclass
 class Mesh:
-	fluid: NDArray[np.int64]			 # (_, 4) array of four node indices defining each fluid cell
-	wall: NDArray[np.int64]				 # (_, 2) array of two node indices defining each cylinder wall
-	farfield: NDArray[np.int64]			 # (_, 2) array of two node indices defining each far-field edge
-	node_xy_coords: NDArray[np.float64]  # (_, 2) array containing XY coordinates of each node
+	fluid: NDArray[np.int64]	  # (_, 4) array of four node indices defining each fluid cell
+	wall: NDArray[np.int64]		  # (_, 2) array of two node indices defining each cylinder wall
+	farfield: NDArray[np.int64]	  # (_, 2) array of two node indices defining each far-field edge
+	node_xy: NDArray[np.float64]  # (_, 2) array containing XY coordinates of each node
 
 def _undirected_edge_key(i: int, j: int) -> tuple[int, int]:
 	return min(i, j), max(i, j)
+
+def _shoelace_terms(x: NDArray[np.float64], y: NDArray[np.float64]) -> NDArray[np.float64]:
+	return x * np.roll(y, -1) - np.roll(x, -1) * y
 
 def read_mesh(filename: str | Path) -> Mesh:
 	if not (path := Path(filename).expanduser().resolve()).is_file():
@@ -35,19 +65,19 @@ def read_mesh(filename: str | Path) -> Mesh:
 	gmsh.clear()
 	try:
 		gmsh.open(str(path))
-		dim_tags: list[tuple[int, int]] = gmsh.model.get_physical_groups()
-		group_names: list[str] = [gmsh.model.get_physical_name(dim, tag) for dim, tag in dim_tags]
 
 		# Retrieve all nodes in the mesh
 		node_tags, xyz_coords, _ = gmsh.model.mesh.get_nodes()
 		xy_coords = np.reshape(xyz_coords, (-1, 3))[:, :2].copy()
-		tag_to_index: dict[int, int] = {int(tag): i for i, tag in enumerate(node_tags)}  # Convert node tags to their index in the array
+		tag_to_index: dict[int, int] = {int(tag): i for i, tag in enumerate(node_tags)}  # Convert node tags to their array index
 
 		regions: dict[str, NDArray[np.int64]] = {}
-		for name, (dim, group_tag) in zip(group_names, dim_tags):
-			tags = gmsh.model.get_entities_for_physical_group(dim, group_tag)
+		for dim, group_tag in gmsh.model.get_physical_groups():
+			name: str = gmsh.model.get_physical_name(dim, group_tag)  # Name of the physical group
+			tags = gmsh.model.get_entities_for_physical_group(dim, group_tag)  # All entity tags (cells and curves) associated with the physical group
 
-			# Loop through each curve or cell tag associated with the physical group and check element properties
+			# List of 2D connectivity arrays. Each list entry corresponds to a unique element type (e.g., Quadrilateral). Each numpy
+			# array corresponds to the nodes of that element in counterclockwise order
 			elements: list[NDArray[np.int64]] = []
 			for entity_tag in tags:
 				_, elem_tags, elem_node_tags = gmsh.model.mesh.get_elements(dim, entity_tag)
@@ -72,6 +102,7 @@ def read_mesh(filename: str | Path) -> Mesh:
 
 			if not elements:
 				raise ValueError(f"The physical group {name} contains no elements")
+
 			regions[name] = np.vstack(elements)
 
 		# Validate input mesh to ensure all regions exist in the model
@@ -79,11 +110,13 @@ def read_mesh(filename: str | Path) -> Mesh:
 		if missing:
 			raise ValueError(f"Missing physical groups: {missing}")
 
-		return Mesh(**regions, node_xy_coords=xy_coords)
+		return Mesh(**regions, node_xy=xy_coords)
 	finally:
 		gmsh.finalize()
 
 def build_faces(mesh: Mesh) -> dict[tuple[int, int], Face]:
+	# Store all faces with their relevant nodes as the key. Each node pair is unordered, meaning the traversal direction
+	# has been removed
 	faces: dict[tuple[int, int], Face] = {}
 	for cell_id, cell in enumerate(mesh.fluid):
 		n1, n2, n3, n4 = map(int, cell)
@@ -92,7 +125,7 @@ def build_faces(mesh: Mesh) -> dict[tuple[int, int], Face]:
 		for i, j in ((n1, n2), (n2, n3), (n3, n4), (n4, n1)):
 			key = _undirected_edge_key(i, j)
 			if key not in faces:
-				faces[key] = Face(nodes=(i, j), owner=cell_id)
+				faces[key] = Face(nodes=(i, j), owner=cell_id, node_xy=mesh.node_xy)
 				continue
 
 			# Get the pre-existing face, it must already have a directed node entry and owning cell
@@ -137,25 +170,80 @@ def build_faces(mesh: Mesh) -> dict[tuple[int, int], Face]:
 
 	return faces
 
+def cell_areas(mesh: Mesh) -> NDArray[np.float64]:
+	areas = np.empty(mesh.fluid.shape[0], dtype=np.float64)
+	for cell_id, cell in enumerate(mesh.fluid):
+		# Get the XY coordinates of all nodes in the cell, ordered in counterclockwise direction
+		xy_coords = mesh.node_xy[cell, :]
+		x = xy_coords[:, 0]
+		y = xy_coords[:, 1]
+
+		# Shoelace formula to compute area
+		twice_area = np.sum(_shoelace_terms(x, y))
+		if twice_area == 0:
+			raise ValueError(f"Cell {cell_id} computed zero area, regenerate the mesh and eliminate this degenerate cell")
+
+		if twice_area < 0:
+			raise ValueError(f"Cell {cell_id} nodes are ordered clockwise. All nodes for this solver must adhere to counterclockwise order")
+
+		areas[cell_id] = 0.5 * twice_area
+
+	return areas
+
+def cell_centroids(mesh: Mesh, areas: NDArray[np.float64]) -> NDArray[np.float64]:
+	centroids = np.empty((areas.shape[0], 2), dtype=np.float64)
+	for cell_id, (cell, area) in enumerate(zip(mesh.fluid, areas)):
+		xy_coords = mesh.node_xy[cell, :]
+
+		# Compute centroid coordinates, transpose XY node coordinates such that it is (2 x N) and matrix multiply
+		# against the terms used in the shoelace determinant, which is size (N,)
+		centroids[cell_id, :] = (xy_coords + np.roll(xy_coords, -1, axis=0)).T @ _shoelace_terms(xy_coords[:, 0], xy_coords[:, 1]) / (6 * area)
+
+	return centroids
+
+def validate_geometry(mesh: Mesh, faces: dict[tuple[int, int], Face], centroids: NDArray[np.float64]) -> None:
+	closure_residuals = np.zeros((mesh.fluid.shape[0], 2), dtype=np.float64)
+	for face_id, face in enumerate(faces.values()):
+		xy_coords = mesh.node_xy[list(face.nodes), :]
+		start_length = np.linalg.norm(face.midpoint - xy_coords[0, :])
+		end_length = np.linalg.norm(xy_coords[1, :] - face.midpoint)
+		if (not np.isclose(start_length, end_length, rtol=0, atol=1e-12) or
+		    not np.isclose(start_length, 0.5 * face.length, rtol=0, atol=1e-12) or
+			not np.isclose(end_length, 0.5 * face.length, rtol=0, atol=1e-12)
+		):
+			raise ValueError(f"Face {face_id} has a computed midpoint coordinate {face.midpoint} that is not equidistant to both endpoints")
+
+		edge_vec = xy_coords[1, :] - xy_coords[0, :]
+		if not np.isclose(np.dot(edge_vec, face.unit_normal), 0, rtol=0, atol=1e-12):
+			raise ValueError(f"Face {face_id} has non-orthogonal unit normal vector to the face vector")
+
+		# Validate owner orientation. The unit vector should point in the same direction as the vector from the owner cell to the face midpoint
+		owner_vec = face.midpoint - centroids[face.owner]
+		if np.dot(owner_vec, face.unit_normal) <= 0:
+			raise ValueError(f"Face {face_id} contains a unit normal vector that is not oriented outwards of the owning cell")
+
+		# Validate neighbor orientation. The unit vector should point in the opposite direction as the vector from the neighboring cell to the face midpoint
+		if face.neighbor is not None:
+			neighbor_vec = face.midpoint - centroids[face.neighbor]
+			if np.dot(neighbor_vec, face.unit_normal) >= 0:
+				raise ValueError(f"Face {face_id} contains a unit normal vector that is not oriented towards the neighboring cell")
+
+		# Update cell closure residuals
+		contribution = face.length * face.unit_normal
+		closure_residuals[face.owner, :] += contribution
+		if face.neighbor is not None:
+			closure_residuals[face.neighbor, :] -= contribution
+
+	closure_residuals = np.linalg.norm(closure_residuals, axis=1)
+	if not np.isclose(closure_residuals.max(), 0, rtol=0, atol=1e-12):
+		index = np.argmax(closure_residuals)
+		raise ValueError(f"Cell {index} failed the cell closure identity: {closure_residuals[index]}")
+
+	print(f"\nMesh was successfully validated!\n")
 
 if __name__ == "__main__":
 	mesh: Mesh = read_mesh("inviscid.msh")
 	faces: dict[tuple[int, int], Face] = build_faces(mesh)
-
-	print(f"Nodes: {mesh.node_xy_coords.shape[0]}")
-	print(f"Fluid Cells: {mesh.fluid.shape[0]}")
-
-	# Interior faces do not have a boundary and must have a neighbor
-	n_interior_faces = sum(face.boundary is None for face in faces.values())
-
-	# Cylinder wall and farfield faces
-	n_wall_faces = sum(face.boundary == "wall" for face in faces.values())
-	n_farfield_faces = sum(face.boundary == "farfield" for face in faces.values())
-
-	# Unassigned boundary faces, this should be zero if the program runs to completion
-	n_unassigned = sum(face.neighbor is None and face.boundary is None for face in faces.values())
-
-	print(f"Interior faces: {n_interior_faces}")
-	print(f"Wall faces: {n_wall_faces}")
-	print(f"Farfield faces: {n_farfield_faces}")
-	print(f"Unassigned boundary faces: {n_unassigned}")
+	areas: NDArray[np.float64] = cell_areas(mesh)
+	centroids: NDArray[np.float64] = cell_centroids(mesh, areas)
+	validate_geometry(mesh, faces, centroids)

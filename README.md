@@ -14,7 +14,7 @@ As mentioned above, the finite volume solver uses Steger-Warming flux splitting 
 
 # Development
 
-The Python program uses `uv` to create and manage its virtual environment. The native Python version used for development is `Python 3.11`. To get set up for development, follow the steps below.
+The Python program uses `uv` to create and manage its virtual environment. The native Python version used for development is `Python 3.12`. To get set up for development, follow the steps below.
 
 1. Download `uv`, either from a pre-existing Python version or the standalone installer from the `uv` website.
 

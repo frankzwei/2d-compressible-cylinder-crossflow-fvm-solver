@@ -38,10 +38,10 @@ def test_rejects_gamma_underflow():
 		IdealGas(-1)
 
 def test_rejects_nan_gamma():
-	with pytest.raises(ValueError, match=r"Specific heat ratio must be positive and finite"):
+	with pytest.raises(ValueError, match=r"Specific heat ratio must be finite"):
 		IdealGas(np.nan)
 
-	with pytest.raises(ValueError, match=r"Specific heat ratio must be positive and finite"):
+	with pytest.raises(ValueError, match=r"Specific heat ratio must be finite"):
 		IdealGas(np.inf)
 
 @pytest.mark.parametrize("gamma", [True, "1.4", [1.4], np.array([0, 0.1, 2], dtype=np.float64)])
@@ -56,10 +56,10 @@ def test_rejects_invalid_scalar_gas_constants():
 	with pytest.raises(ValueError, match=r"Specific gas constant must be greater than 0"):
 		IdealGas(R=-5)
 
-	with pytest.raises(ValueError, match=r"Specific gas constant must be positive and finite"):
+	with pytest.raises(ValueError, match=r"Specific gas constant must be finite"):
 		IdealGas(R=np.nan)
 
-	with pytest.raises(ValueError, match=r"Specific gas constant must be positive and finite"):
+	with pytest.raises(ValueError, match=r"Specific gas constant must be finite"):
 		IdealGas(R=np.inf)
 
 @pytest.mark.parametrize("gas_constant", [True, "287.05", [287.05], np.array([287.05, -12], dtype=np.float64)])

@@ -4,17 +4,6 @@ from cylinder_crossflow.state import Freestream, initialize_state
 import numpy as np
 import pytest
 
-@pytest.fixture
-def air():
-	return IdealGas()
-
-@pytest.fixture
-def nondimensional_air():
-	return IdealGas(1.4, 1 / 1.4)
-
-@pytest.fixture
-def freestream():
-	return Freestream(0.2, 0)
 
 def test_correct_conservative_state_non_dimensional_gas(nondimensional_air):
 	u_star = Freestream(0.2, 30, deg=True).conservative_state(nondimensional_air)

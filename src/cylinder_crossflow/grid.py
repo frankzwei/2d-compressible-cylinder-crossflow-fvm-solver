@@ -240,10 +240,3 @@ def validate_geometry(mesh: Mesh, faces: dict[tuple[int, int], Face], centroids:
 		raise ValueError(f"Cell {index} failed the cell closure identity: {closure_residuals[index]}")
 
 	print(f"\nMesh was successfully validated!\n")
-
-if __name__ == "__main__":
-	mesh: Mesh = read_mesh("inviscid.msh")
-	faces: dict[tuple[int, int], Face] = build_faces(mesh)
-	areas: NDArray[np.float64] = cell_areas(mesh)
-	centroids: NDArray[np.float64] = cell_centroids(mesh, areas)
-	validate_geometry(mesh, faces, centroids)

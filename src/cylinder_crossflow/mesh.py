@@ -12,7 +12,6 @@ import numpy as np
 
 @dataclass
 class MeshParameters:
-
 	x_min: float = -20
 	x_max: float = 50
 	y_max: float = 15

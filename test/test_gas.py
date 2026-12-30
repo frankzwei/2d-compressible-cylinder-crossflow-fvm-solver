@@ -4,10 +4,6 @@ import pytest
 from cylinder_crossflow.gas import IdealGas
 
 
-@pytest.fixture
-def air():
-	return IdealGas()
-
 def test_accepts_single_valid_state(air):
 	assert np.isclose(air.evaluate(np.array([1, 0, 0, 2.5], dtype=np.float64)).pressure, 1, rtol=0, atol=1e-12)
 	assert np.isclose(air.evaluate(np.array([2, 0, 0, 2.75], dtype=np.float64)).pressure, 1.1, rtol=0, atol=1e-12)

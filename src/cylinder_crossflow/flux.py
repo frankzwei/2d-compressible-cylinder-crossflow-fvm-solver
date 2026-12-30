@@ -27,8 +27,7 @@ def _validate_unit_normal(unit_normal: NDArray[np.float64]) -> None:
 
 	norms = np.linalg.norm(unit_normal, axis=-1)
 	if np.any(invalid := ~np.isclose(norms, 1, rtol=0, atol=1e-12)):
-		bad_cells = np.any(invalid, axis=-1)
-		raise ValueError(f"Normal vector magnitude is not one: {np.flatnonzero(bad_cells)}")
+		raise ValueError(f"Normal vector magnitude is not one: {np.flatnonzero(invalid)}")
 
 def cartesian_fluxes(u: NDArray[np.float64], gas: IdealGas) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
 	"""Compute the inviscid X and Y direction fluxes in Cartesian coordinates.
@@ -61,6 +60,18 @@ def cartesian_fluxes(u: NDArray[np.float64], gas: IdealGas) -> tuple[NDArray[np.
 	return F, G
 
 def normal_flux(u: NDArray[np.float64], unit_normal: NDArray[np.float64], gas: IdealGas) -> NDArray[np.float64]:
+	"""Compute the physical inviscid flux in the direction of the unit normal.
+
+	The final axis of each input array contains the vector components. All leading dimensions must be
+	compatible for broadcasting. This allows a single conservative state to be evaluated against multiple
+	unit normals, multiple states against a single unit normal, or multiple states against their
+	corresponding unit normals.
+
+	:param u: The conservative state array of shape (..., 4).
+	:param unit_normal: The array of unit normals of shape (..., 2).
+	:param gas: The ideal gas fluid.
+	:return: The normal flux through the surface.
+	"""
 	_validate_unit_normal(unit_normal)
 	properties = gas.evaluate(u)
 
